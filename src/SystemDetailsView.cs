@@ -165,24 +165,38 @@ namespace QuotaDesk
         {
             var data = Data(currentNetwork);
             bool hasRates = data != null && (data.DownloadBytesPerSecond.HasValue || data.UploadBytesPerSecond.HasValue);
+            bool physical = currentNetwork != null && currentNetwork.SystemData != null && currentNetwork.SystemData.PhysicalNetworkOnly;
+            Set(network.Title, physical ? "物理网卡速率" : "网络");
             network.Update(currentNetwork, false, !hasRates);
             rates.Visibility = hasRates ? Visibility.Visible : Visibility.Collapsed;
             Set(download, hasRates ? Speed(data.DownloadBytesPerSecond) : null);
             Set(upload, hasRates ? Speed(data.UploadBytesPerSecond) : null);
             int count = data == null || data.Interfaces == null ? 0 : data.Interfaces.Count;
-            string sampling = data != null && data.NetworkRatesPartial ? "部分接口速率" :
+            string coverage = count == 0 ? null : count + " 个活动接口";
+            if (physical && count > 0)
+            {
+                int confirmed = data.Interfaces.Count(p => p != null && p.Kind == AdapterKind.Physical);
+                int measured = data.Interfaces.Count(p => p != null && p.Kind == AdapterKind.Physical && p.IncludedInPhysicalTotal);
+                if (confirmed > 0) coverage = "计入 " + measured + " / " + confirmed + " 张物理网卡";
+            }
+            string sampling = data != null && data.NetworkRatesPartial ? (physical ? "部分物理接口速率" : "部分接口速率") :
                 hasRates || currentNetwork == null ? null : currentNetwork.Status;
-            Set(netMeta, Join(count == 0 ? null : count + " 个活动接口", data == null ? null : Interval(data.IntervalSeconds), sampling));
+            Set(netMeta, Join(coverage, data == null ? null : Interval(data.IntervalSeconds), sampling));
         }
 
         private void UpdateInterfaces()
         {
             var data = Data(currentNetwork);
-            var samples = data == null ? null : data.Interfaces;
-            bool hasPorts = samples != null && samples.Count != 0;
+            bool physical = data != null && data.PhysicalNetworkOnly;
+            bool hasPorts = data != null && data.Interfaces != null && data.Interfaces.Count > 0;
             Set(interfaceFallback, hasPorts ? null : currentNetwork != null && !string.IsNullOrWhiteSpace(currentNetwork.Detail)
                 ? currentNetwork.Detail : "暂无网络接口读数");
-            SyncRows(portList, ports, samples, p => string.IsNullOrWhiteSpace(p.Id) ? p.Name : p.Id, () => new PortRow(), (r, p) => r.Update(p));
+            IEnumerable<NetworkPortReading> samples = hasPorts ? data.Interfaces : null;
+            if (physical && hasPorts)
+                samples = samples.Where(p => p != null)
+                    .OrderBy(p => p.Kind == AdapterKind.Physical ? 0 : p.Kind == AdapterKind.Virtual ? 1 : 2)
+                    .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Id, StringComparer.Ordinal);
+            SyncRows(portList, ports, samples, p => string.IsNullOrWhiteSpace(p.Id) ? p.Name : p.Id, () => new PortRow(), (r, p) => r.Update(p, physical));
         }
 
         private static SystemDetailData Data(WidgetReading part) { return part == null || part.Failed ? null : part.SystemData; }
@@ -248,14 +262,14 @@ namespace QuotaDesk
         {
             internal readonly StackPanel Body = new StackPanel();
             internal readonly Border Box;
-            internal readonly TextBlock Headline;
+            internal readonly TextBlock Title, Headline;
             private readonly TextBlock fallback;
             private bool failed;
 
             internal Section(string title)
             {
-                var header = Label(Body, 12, "Secondary", true, 0);
-                header.Text = title;
+                Title = Label(Body, 12, "Secondary", true, 0);
+                Title.Text = title;
                 Headline = Label(Body, 18, "Ink", true, 1);
                 Typography.SetNumeralAlignment(Headline, FontNumeralAlignment.Tabular);
                 fallback = Label(Body, 11.5, "Secondary", false, 3);
@@ -463,24 +477,32 @@ namespace QuotaDesk
 
         private sealed class PortRow : StackPanel
         {
-            private readonly TextBlock name, link, throughput, count, ipv4, ipv6, gateway, dns;
+            private readonly TextBlock name, classification, link, throughput, packetRate, packetSize, count, ipv4, ipv6, gateway, dns;
             internal PortRow()
             {
                 var line = new Border { Height = 1, Margin = new Thickness(0, 6, 0, 5) };
                 line.SetResourceReference(Border.BackgroundProperty, "Line");
                 Children.Add(line);
                 name = Label(this, 13, "Ink", true, 0);
+                classification = Label(this, 11.5, "Secondary", true, 1);
                 link = Label(this, 11.5, "Secondary", false, 1);
                 throughput = Label(this, 12, "Ink", false, 3);
+                packetRate = Label(this, 11.5, "Secondary", false, 2);
+                packetSize = Label(this, 11.5, "Secondary", false, 1);
                 count = Label(this, 11.5, "Secondary", false, 2);
                 ipv4 = Label(this, 11.5, "Secondary", false, 2);
                 ipv6 = Label(this, 11.5, "Secondary", false, 1);
                 gateway = Label(this, 11.5, "Secondary", false, 1);
                 dns = Label(this, 11.5, "Secondary", false, 1);
             }
-            internal void Update(NetworkPortReading p)
+            internal void Update(NetworkPortReading p, bool physical)
             {
                 Set(name, string.IsNullOrWhiteSpace(p.Name) ? p.Id : p.Name);
+                bool counted = p.Kind == AdapterKind.Physical && p.IncludedInPhysicalTotal;
+                string kind = p.Kind == AdapterKind.Physical ? "物理网卡" : p.Kind == AdapterKind.Virtual ? "虚拟接口" : "类型待识别";
+                string inclusion = counted ? "已计入概览" : p.Kind == AdapterKind.Physical ? "本次未计入概览" : "不计入概览";
+                Set(classification, physical ? Join(kind, inclusion) : null);
+                classification.SetResourceReference(TextBlock.ForegroundProperty, counted ? "Accent" : "Secondary");
                 string speed = null;
                 if (p.LinkBitsPerSecond > 0)
                 {
@@ -489,11 +511,26 @@ namespace QuotaDesk
                 }
                 Set(link, Join(p.Type, speed));
                 Set(throughput, p.DownloadBytesPerSecond.HasValue || p.UploadBytesPerSecond.HasValue
-                    ? Join("下行 " + Speed(p.DownloadBytesPerSecond), "上行 " + Speed(p.UploadBytesPerSecond)) : "实时速率正在采样");
+                    ? Join("下行 " + Speed(p.DownloadBytesPerSecond), "上行 " + Speed(p.UploadBytesPerSecond)) :
+                    p.ReceivedBytes.HasValue || p.SentBytes.HasValue ? "实时速率正在采样" : "暂无速率读数");
+                Set(packetRate, Directions("包速率（包/s）", p.ReceivedPacketsPerSecond, p.SentPacketsPerSecond));
+                Set(packetSize, Directions("平均包长（B/包）", p.AverageReceivedPacketBytes, p.AverageSentPacketBytes));
                 Set(count, Join(p.ReceivedBytes >= 0 ? "累计接收 " + SystemWidgets.Bytes(p.ReceivedBytes.Value) : null,
                     p.SentBytes >= 0 ? "累计发送 " + SystemWidgets.Bytes(p.SentBytes.Value) : null));
                 Set(ipv4, Address("IPv4", p.IPv4)); Set(ipv6, Address("IPv6", p.IPv6));
                 Set(gateway, Address("网关", p.Gateway)); Set(dns, Address("DNS", p.Dns));
+            }
+
+            private static string Directions(string label, double? received, double? sent)
+            {
+                string values = Join(Number("收", received), Number("发", sent));
+                return values.Length == 0 ? null : label + "  " + values;
+            }
+
+            private static string Number(string direction, double? value)
+            {
+                if (!value.HasValue || value.Value < 0 || double.IsNaN(value.Value) || double.IsInfinity(value.Value)) return null;
+                return direction + " " + (value > 0 && value < .01 ? "<0.01" : value.Value.ToString("#,0.##", CultureInfo.InvariantCulture));
             }
             private static string Address(string label, string value)
             {

@@ -28,16 +28,19 @@ namespace QuotaDesk
                 SystemData = new SystemDetailData { Volumes = new List<VolumeReading> {
                     new VolumeReading { Name = @"C:\", TotalBytes = 512 * gib, FreeBytes = 128 * gib },
                     new VolumeReading { Name = @"D:\", TotalBytes = 512 * gib, FreeBytes = 256 * gib } } } };
-            var net = new WidgetReading { Id = "network", Summary = "↓ 246 KiB/s  ↑ 32 KiB/s", Status = "网络速率",
+            var net = new WidgetReading { Id = "network", Summary = "↓ 246 KiB/s  ↑ 32 KiB/s", Status = "物理网卡速率",
                 History = new List<double> { 40, 110, 82, 244, 210, 278 },
-                SystemData = new SystemDetailData { DownloadBytesPerSecond = 246 * 1024, UploadBytesPerSecond = 32 * 1024,
+                SystemData = new SystemDetailData { PhysicalNetworkOnly = true, DownloadBytesPerSecond = 246 * 1024, UploadBytesPerSecond = 32 * 1024,
                     IntervalSeconds = 2, Interfaces = new List<NetworkPortReading> {
-                        new NetworkPortReading { Id = "sample1", Name = "Ethernet 1", Type = "以太网", LinkBitsPerSecond = 1000000000,
-                            ReceivedBytes = 9 * gib, SentBytes = gib, DownloadBytesPerSecond = 230 * 1024, UploadBytesPerSecond = 28 * 1024,
+                        new NetworkPortReading { Id = "wifi", Name = "Wi-Fi", Type = "无线局域网", LinkBitsPerSecond = 866700000,
+                            Kind = AdapterKind.Physical, IncludedInPhysicalTotal = true,
+                            ReceivedBytes = 9 * gib, SentBytes = gib, DownloadBytesPerSecond = 246 * 1024, UploadBytesPerSecond = 32 * 1024,
+                            ReceivedPacketsPerSecond = 192, SentPacketsPerSecond = 64, AverageReceivedPacketBytes = 1312, AverageSentPacketBytes = 512,
                             IPv4 = "192.0.2.14", IPv6 = "2001:db8::14", Gateway = "192.0.2.1", Dns = "192.0.2.53" },
-                        new NetworkPortReading { Id = "sample2", Name = "Wi-Fi", Type = "Wi-Fi", LinkBitsPerSecond = 300000000,
+                        new NetworkPortReading { Id = "tun", Name = "示例 TUN", Type = "隧道",
+                            Kind = AdapterKind.Virtual, ReceivedPacketsPerSecond = 256, AverageReceivedPacketBytes = 928,
                             ReceivedBytes = 24 * 1024 * 1024, SentBytes = 3 * 1024 * 1024,
-                            DownloadBytesPerSecond = 16 * 1024, UploadBytesPerSecond = 4 * 1024,
+                            DownloadBytesPerSecond = 232 * 1024, UploadBytesPerSecond = 29 * 1024,
                             IPv4 = "198.51.100.23", Gateway = "198.51.100.1" } } } };
             return SystemWidgets.SystemReading(new List<WidgetReading> { cpu, memory, net, disk });
         }
@@ -67,7 +70,7 @@ namespace QuotaDesk
             Has(memory, "已用 12 GiB / 32 GiB", "可用 20 GiB", "系统提交 17 GiB / 48 GiB");
             Check(!Contains(cpu, "23%") && !Contains(memory, "37.5%"), "Structured detail headlines complement the overview utilization");
             Has(disk, @"C:\", @"D:\", "128 GiB 可用", "256 GiB 可用", "已用 384 GiB / 512 GiB");
-            Has(network, "246 KiB/s", "32 KiB/s", "2 个活动接口");
+            Has(network, "物理网卡速率", "246 KiB/s", "32 KiB/s", "计入 1 / 1 张物理网卡");
             Check(!Contains(view.Root, "192.0.2.14"), "Network configuration is collapsed initially");
             if (images != null) Save(host, Path.Combine(images, "system-detail-cards.png"));
             var toggle = view.NetworkToggle;
@@ -75,15 +78,20 @@ namespace QuotaDesk
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Layout(host, 610);
             Check(view.NetworkExpanded && changes == 1 && AutomationProperties.GetName(toggle) == "收起网络接口明细", "Network toggle expands and publishes one state change");
-            Has(view.InterfaceDetails, "Ethernet 1", "1 Gbps", "300 Mbps", "230 KiB/s", "28 KiB/s", "IPv4  192.0.2.14", "IPv6  2001:db8::14",
+            Has(view.InterfaceDetails, "Wi-Fi", "866.7 Mbps", "232 KiB/s", "29 KiB/s", "IPv4  192.0.2.14", "IPv6  2001:db8::14",
                 "网关  192.0.2.1", "DNS  192.0.2.53", "累计接收 9 GiB", "累计发送 1 GiB");
 
-            var portName = Desc<TextBlock>(view.InterfaceDetails).Single(t => t.Text == "Ethernet 1");
-            var wifi = Desc<TextBlock>(view.InterfaceDetails).Single(t => t.Text == "Wi-Fi");
-            Point pe = Position(portName, host), pw = Position(wifi, host);
-            Check(Math.Abs(pe.Y - pw.Y) < 1 && pw.X - pe.X > 200, "Two real network interfaces pair across a wide window");
+            var portName = Desc<TextBlock>(view.InterfaceDetails).Single(t => t.Text == "Wi-Fi");
+            var tun = Desc<TextBlock>(view.InterfaceDetails).Single(t => t.Text == "示例 TUN");
+            Has(portName.Parent, "物理网卡", "已计入概览", "包速率（包/s）", "收 192", "发 64", "平均包长（B/包）", "收 1,312", "发 512");
+            Has(tun.Parent, "虚拟接口", "不计入概览", "收 256", "收 928");
+            Check(!Desc<TextBlock>(tun.Parent).Where(t => t.Text.StartsWith("包速率") || t.Text.StartsWith("平均包长")).Any(t => t.Text.Contains("发 ")),
+                "An unavailable direction has no invented packet counters");
+            Point pe = Position(portName, host), pw = Position(tun, host);
+            Check(Math.Abs(pe.Y - pw.Y) < 1 && pw.X - pe.X > 200, "Physical Wi-Fi and virtual TUN pair across a wide window");
             if (images != null)
             {
+                Save(host, Path.Combine(images, "network-physical-and-tun.png"));
                 bool previous = Palette.IsDark;
                 try
                 {
@@ -99,23 +107,30 @@ namespace QuotaDesk
                 }
                 finally { Palette.Install(Application.Current, previous); Layout(host, 610); }
             }
+            CheckNarrow(view, host, 216);
+            if (images != null) Save(host, Path.Combine(images, "system-detail-narrow.png"));
+            Layout(host, 610);
             var driveName = Desc<TextBlock>(disk).Single(t => t.Text.Contains(@"C:\"));
             var net = sample.Parts.Single(p => p.Id == "network").SystemData;
-            net.NetworkRatesPartial = true; net.DownloadBytesPerSecond = 0; net.Interfaces[0].IPv4 = "192.0.2.27";
+            net.NetworkRatesPartial = true; net.DownloadBytesPerSecond = 0;
+            net.Interfaces[0].IPv4 = "192.0.2.27"; net.Interfaces[0].DownloadBytesPerSecond = 0;
+            net.Interfaces[0].ReceivedPacketsPerSecond = 0; net.Interfaces[0].AverageReceivedPacketBytes = null;
+            net.Interfaces.Add(new NetworkPortReading { Id = "waiting", Name = "备用以太网", Kind = AdapterKind.Physical });
+            net.Interfaces.Reverse();
             FocusManager.SetIsFocusScope(host, true);
             FocusManager.SetFocusedElement(host, toggle);
             view.Update(sample); view.SetNetworkExpanded(true); Layout(host, 610);
             Check(ReferenceEquals(toggle, FocusManager.GetFocusedElement(host)) && changes == 1 && ReferenceEquals(view.NetworkToggle, toggle) &&
-                ReferenceEquals(portName, Desc<TextBlock>(view.InterfaceDetails).Single(t => t.Text == "Ethernet 1")) &&
+                ReferenceEquals(portName, Desc<TextBlock>(view.InterfaceDetails).Single(t => t.Text == "Wi-Fi")) &&
                 ReferenceEquals(driveName, Desc<TextBlock>(disk).Single(t => t.Text.Contains(@"C:\"))), "Live sample retained focused toggle, keyed rows and expanded state");
             Has(view.InterfaceDetails, "192.0.2.27");
-            Has(network, "0 B/s", "部分接口速率");
+            Has(network, "0 B/s", "部分物理接口速率", "计入 1 / 2 张物理网卡");
+            Has(view.InterfaceDetails, "本次未计入概览", "暂无速率读数");
             Check(!Contains(view.Root, "192.0.2.14"), "Changed interface address was removed");
 
             CheckNarrow(view, host, 216);
-            Check(Position(wifi, host).Y > Position(portName, host).Y && Math.Abs(Position(wifi, host).X - Position(portName, host).X) < 1,
+            Check(Position(tun, host).Y > Position(portName, host).Y && Math.Abs(Position(tun, host).X - Position(portName, host).X) < 1,
                 "Both network ports become distinct single-column sections in the minimum window");
-            if (images != null) Save(host, Path.Combine(images, "system-detail-narrow.png"));
             var scroller = new ScrollViewer { Content = host, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
             Layout(scroller, 350, 250); scroller.ScrollToVerticalOffset(120); Layout(scroller, 350, 250);
@@ -124,10 +139,15 @@ namespace QuotaDesk
             Check(before > 50 && Math.Abs(scroller.VerticalOffset - before) < 1, "Sampling does not reset the viewport");
             scroller.Content = null;
 
-            net.Interfaces.RemoveAt(0);
+            net.Interfaces.RemoveAll(p => p.Kind == AdapterKind.Physical);
+            net.DownloadBytesPerSecond = null; net.UploadBytesPerSecond = null; net.NetworkRatesPartial = false;
+            var n = sample.Parts.Single(p => p.Id == "network");
+            n.Summary = "无活动物理网卡"; n.Status = "仅虚拟接口已连接";
             view.Update(sample); Layout(host, 610);
-            Check(!Contains(view.InterfaceDetails, "Ethernet 1") && !Contains(view.InterfaceDetails, "192.0.2.27") && Contains(view.InterfaceDetails, "Wi-Fi"),
+            Check(!Contains(view.InterfaceDetails, "Wi-Fi") && !Contains(view.InterfaceDetails, "192.0.2.27") && Contains(view.InterfaceDetails, "示例 TUN"),
                 "Only the removed network port disappears");
+            Has(network, n.Summary, n.Status);
+            Check(!Contains(network, "0 B/s"), "No physical baseline is not a measured zero");
             view.SetNetworkExpanded(false); Layout(host, 610);
             Check(changes == 2 && !Contains(view.Root, "198.51.100.23") && AutomationProperties.GetName(toggle) == "展开网络接口明细",
                 "Collapse removes addresses from the accessible view");
@@ -136,11 +156,10 @@ namespace QuotaDesk
             sample.Parts.Single(p => p.Id == "cpu").Detail = "早期采样  CPU";
             var ram = sample.Parts.Single(p => p.Id == "memory");
             ram.Failed = true; ram.Summary = "暂不可用"; ram.Detail = "Windows 暂未提供此项读数。";
-            var n = sample.Parts.Single(p => p.Id == "network");
             n.SystemData = null; n.Detail = "早期接口详情\nIPv4  192.0.2.31";
             view.Update(sample); view.SetNetworkExpanded(true); Layout(host, 300);
             Has(cpu, "早期采样  CPU"); Has(memory, "暂不可用", "Windows 暂未提供此项读数。"); Has(view.InterfaceDetails, n.Detail);
-            Check(!Contains(memory, "20 GiB") && !Contains(view.InterfaceDetails, "Wi-Fi"), "Unavailable and legacy data clear previous structured values");
+            Check(!Contains(memory, "20 GiB") && !Contains(view.InterfaceDetails, "示例 TUN"), "Unavailable and legacy data clear previous structured values");
             Check(Desc<Grid>(memory).Single(g => g.Height == 4).Visibility == Visibility.Collapsed,
                 "Old memory utilization is hidden when the latest query failed");
             view.Update(null); Layout(host, 300);

@@ -143,9 +143,9 @@ namespace QuotaDesk
             Layout(hub.Root, 744, 640); viewport.ScrollToTop(); hub.Root.UpdateLayout();
             var net = Find(hub.Root, "展开网络详情");
             var netData = example.Parts.Single(p => p.Id == "network").SystemData;
-            Assert(VisibleText(net).Contains("↓ " + SystemWidgets.Bytes(netData.DownloadBytesPerSecond.Value) + "/s") &&
+            Assert(VisibleText(net).Contains("物理网卡") && VisibleText(net).Contains("↓ " + SystemWidgets.Bytes(netData.DownloadBytesPerSecond.Value) + "/s") &&
                 VisibleText(net).Contains("↑ " + SystemWidgets.Bytes(netData.UploadBytesPerSecond.Value) + "/s"),
-                "The network overview shows both measured rates separately");
+                "The home card labels physical-only rates and shows both directions separately");
             Assert(VisibleText(Find(hub.Root, "查看磁盘所在的系统状态")).Count(t => t.Contains("%")) == 1,
                 "The disk overview pairs aggregate utilization with available space");
             var drawer = DetailLayer(Find(hub.Root, "收起详情"), Find(hub.Root, "查看系统状态"));
@@ -158,6 +158,33 @@ namespace QuotaDesk
             Assert(viewport.ScrollableWidth == 0 && Math.Abs(Top(smallCpu, viewport) - Top(smallMemory, viewport)) < 1 &&
                 Left(smallCpu, viewport) < Left(smallMemory, viewport), "A small window fits two metrics per row above the narrow details");
             Save(hub.Root, Path.Combine(images, "system-status-narrow.png"));
+            Press(Find(hub.Root, "收起详情"));
+            CheckUncountedInterfaces(hub, values, example.Parts.Single(p => p.Id == "network"));
+        }
+
+        private static void CheckUncountedInterfaces(WidgetHubView hub, Dictionary<string, WidgetReading> values, WidgetReading network)
+        {
+            var data = network.SystemData;
+            var port = data.Interfaces.Single(p => p.Kind == AdapterKind.Virtual);
+            data.Interfaces = new List<NetworkPortReading> { port };
+            data.DownloadBytesPerSecond = data.UploadBytesPerSecond = null;
+            foreach (var kind in new[] { AdapterKind.Virtual, AdapterKind.Unknown })
+            {
+                port.Kind = kind;
+                network.Summary = kind == AdapterKind.Virtual ? "无活动物理网卡" : "物理网卡未确认";
+                network.Status = kind == AdapterKind.Virtual ? "仅虚拟接口已连接" : "接口类型待确认";
+                hub.Update(new[] { "system" }, values); Layout(hub.Root, 490, 450);
+                var tile = Find(hub.Root, "展开网络详情");
+                var labels = VisibleText(tile).ToList();
+                Assert(labels.Contains("物理网卡") && labels.Contains(network.Summary) && !labels.Any(t => t.Contains("B/s")),
+                    "A virtual-only or unknown connection has a physical status and no invented zero");
+                Press(tile); Layout(hub.Root, 490, 450);
+                var shown = VisibleText(hub.Root).ToList();
+                Assert(shown.Contains(port.Name) && shown.Any(t => t.Contains("232 KiB/s")) &&
+                    shown.Any(t => t.Contains(kind == AdapterKind.Virtual ? "虚拟接口" : "类型待识别") && t.Contains("不计入概览")),
+                    "The home action still reveals individual rates for an uncounted interface");
+                Press(Find(hub.Root, "收起详情")); Layout(hub.Root, 490, 450);
+            }
         }
 
         private static bool HasDetail(FrameworkElement root)

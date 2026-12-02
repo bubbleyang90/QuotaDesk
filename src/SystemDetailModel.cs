@@ -14,7 +14,7 @@ namespace QuotaDesk
         public double? UserFraction, KernelFraction, IdleFraction, IntervalSeconds;
         public ulong? PhysicalTotalBytes, PhysicalAvailableBytes, CommitBytes, CommitLimitBytes;
         public double? DownloadBytesPerSecond, UploadBytesPerSecond;
-        public bool NetworkRatesPartial;
+        public bool PhysicalNetworkOnly, NetworkRatesPartial;
         public List<VolumeReading> Volumes = new List<VolumeReading>();
         public List<NetworkPortReading> Interfaces = new List<NetworkPortReading>();
     }
@@ -31,5 +31,9 @@ namespace QuotaDesk
         public string Id, Name, Type, IPv4, IPv6, Gateway, Dns;
         public long? ReceivedBytes, SentBytes, LinkBitsPerSecond;
         public double? DownloadBytesPerSecond, UploadBytesPerSecond;
+        public AdapterKind Kind;
+        public bool IncludedInPhysicalTotal;
+        public double? ReceivedPacketsPerSecond, SentPacketsPerSecond;
+        public double? AverageReceivedPacketBytes, AverageSentPacketBytes;
     }
 }

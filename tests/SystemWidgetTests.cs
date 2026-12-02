@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.NetworkInformation;
 using System.Threading;
 
 namespace QuotaDesk
@@ -59,59 +60,150 @@ namespace QuotaDesk
             Check(rejected, "Reject invalid memory counters");
         }
 
-        private static Dictionary<string, SystemWidgets.NetCount> Nic(string id, long down, long up)
+        private sealed class SamplePort : NetworkInterface
         {
-            return new Dictionary<string, SystemWidgets.NetCount> { { id, new SystemWidgets.NetCount(down, up) } };
+            internal readonly AdapterKind Kind;
+            internal SystemWidgets.NetCount? Count;
+            private readonly string id;
+            internal SamplePort(string id, AdapterKind kind) { this.id = id; Kind = kind; }
+            public override string Id { get { return id; } }
+            public override string Name { get { return "fixture-" + id; } }
+            public override long Speed { get { return 100000000; } }
+            public override NetworkInterfaceType NetworkInterfaceType { get { return id == "wifi" ? NetworkInterfaceType.Wireless80211 : NetworkInterfaceType.Ethernet; } }
+            public override OperationalStatus OperationalStatus { get { return OperationalStatus.Up; } }
+            public override bool Supports(NetworkInterfaceComponent family) { return family == NetworkInterfaceComponent.IPv6; }
+            public override IPInterfaceProperties GetIPProperties() { throw new NotSupportedException(); }
+            public override IPInterfaceStatistics GetIPStatistics() { return new Ipv6Statistics(); }
+            internal void Set(long down, long up, long? receivedPackets = null, long? sentPackets = null)
+            { Count = new SystemWidgets.NetCount(down, up, receivedPackets, sentPackets); }
+        }
+
+        private sealed class Ipv6Statistics : IPInterfaceStatistics
+        {
+            public override long BytesReceived { get { return 42000; } }
+            public override long BytesSent { get { return 240; } }
+            public override long UnicastPacketsReceived { get { return 220; } }
+            public override long NonUnicastPacketsReceived { get { throw new NotSupportedException(); } }
+            public override long UnicastPacketsSent { get { return 7; } }
+            public override long NonUnicastPacketsSent { get { return 3; } }
+            public override long IncomingPacketsDiscarded { get { return 0; } }
+            public override long IncomingPacketsWithErrors { get { return 0; } }
+            public override long IncomingUnknownProtocolPackets { get { return 0; } }
+            public override long OutgoingPacketsDiscarded { get { return 0; } }
+            public override long OutgoingPacketsWithErrors { get { return 0; } }
+            public override long OutputQueueLength { get { return 0; } }
+        }
+
+        private static WidgetReading Sample(SystemWidgets sampler, double stamp, params SamplePort[] ports)
+        {
+            return sampler.ObserveNetwork(ports, ports.ToDictionary(p => p.Id, p => p.Kind),
+                ports.Where(p => p.Count.HasValue).ToDictionary(p => p.Id, p => p.Count.Value), stamp);
         }
 
         private static void Network()
         {
             var widgets = new SystemWidgets();
-            Check(widgets.ObserveNetwork(Nic("a", 100, 200), 10).History.Count == 0, "Network warm-up");
-            var traffic = widgets.ObserveNetwork(Nic("a", 4196, 2248), 12);
-            Near(traffic.History.Single(), 3, "Receive/transmit aggregate KiB per second");
-            Check(traffic.Summary.Contains("↓ 2 KiB/s") && traffic.Summary.Contains("↑ 1 KiB/s") &&
-                !traffic.Fraction.HasValue, "Separate real traffic rates");
-            Check(traffic.SystemData.DownloadBytesPerSecond == 2048 && traffic.SystemData.UploadBytesPerSecond == 1024 &&
-                traffic.SystemData.IntervalSeconds == 2, "Directional rates retain their original units");
-            var attached = Nic("a", 5220, 2248);
-            attached.Add("b", new SystemWidgets.NetCount(1000000, 1000000));
-            var change = widgets.ObserveNetwork(attached, 13);
-            Near(change.History.Last(), 1, "Fresh interface counters do not appear as a traffic spike");
-            Check(change.Detail.Contains("正在预热") && change.SystemData.NetworkRatesPartial &&
-                change.Summary.Contains("部分"), "Only comparable interfaces contribute and the summary identifies partial traffic");
-            var detached = widgets.ObserveNetwork(Nic("b", 1002048, 1002048), 15);
-            Near(detached.History.Last(), 2, "Detached interface does not drop stable interface traffic");
-            Check(detached.SystemData.NetworkRatesPartial && detached.Detail.Contains("缺失"), "Disappearing adapter makes the interval partial");
-            var reset = widgets.ObserveNetwork(Nic("b", 0, 0), 16);
-            Check(reset.History.Count == 0 && reset.Summary == "采样中", "Counter reset triggers a new baseline");
-            var idle = widgets.ObserveNetwork(Nic("b", 0, 0), 17);
-            Near(idle.History.Single(), 0, "Measured idle is zero");
-            Check(!reset.SystemData.DownloadBytesPerSecond.HasValue && idle.SystemData.DownloadBytesPerSecond == 0 &&
-                idle.SystemData.UploadBytesPerSecond == 0, "Network warm-up stays distinct from true idle");
-            var unplugged = widgets.ObserveNetwork(new Dictionary<string, SystemWidgets.NetCount>(), 18);
-            Check(unplugged.Summary == "未连接" && unplugged.History.Count == 0, "No interfaces");
-            Check(widgets.ObserveNetwork(Nic("c", 100, 100), 19).History.Count == 0, "Reconnected interface warms up");
-            var afterSleep = widgets.ObserveNetwork(Nic("c", 100000, 200000), 80);
-            Check(!afterSleep.SystemData.DownloadBytesPerSecond.HasValue && !afterSleep.SystemData.UploadBytesPerSecond.HasValue &&
-                afterSleep.History.Count == 0, "A gap over 60 seconds resets aggregate rates along with adapter rates");
-            var partial = widgets.ObserveNetwork(Nic("c", 100100, 200200), 81, 1);
-            Check(partial.SystemData.NetworkRatesPartial && partial.Status == "部分接口速率" &&
-                partial.SystemData.DownloadBytesPerSecond == 100 && partial.SystemData.UploadBytesPerSecond == 200,
-                "An unreadable adapter preserves and identifies the remaining measured rates");
-            Check(widgets.ObserveNetwork(Nic("c", 100200, 200400), 82).SystemData.NetworkRatesPartial,
-                "A complete ending sample cannot repair missing counters at the preceding boundary");
-            var recovered = widgets.ObserveNetwork(Nic("c", 100300, 200600), 83);
-            Check(!recovered.SystemData.NetworkRatesPartial, "Complete rates return after a fully comparable interval");
+            var wifi = new SamplePort("wifi", AdapterKind.Physical);
+            var tun = new SamplePort("tun", AdapterKind.Virtual);
+            var lan = new SamplePort("lan", AdapterKind.Physical);
+            var unknown = new SamplePort("unknown", AdapterKind.Unknown);
+            wifi.Set(0, 0, 0, 0); tun.Set(0, 0, 0, 0);
+            Check(Sample(widgets, 100, wifi, tun).History.Count == 0, "Network warm-up");
+            wifi.Set(66000, 2000, 1100, 10); tun.Set(5620000, 500, 92000, 2);
+            var measured = Sample(widgets, 101, wifi, tun);
+            var data = measured.SystemData;
+            Check(data.PhysicalNetworkOnly && !data.NetworkRatesPartial && data.DownloadBytesPerSecond == 66000 &&
+                data.UploadBytesPerSecond == 2000 && data.IntervalSeconds == 1, "Wi-Fi alone enters the physical total");
+            Near(measured.History.Single(), 68000 / 1024d, "Physical chart does not include simultaneous TUN traffic");
+            var radio = data.Interfaces.Single(p => p.Id == "wifi");
+            var tunnel = data.Interfaces.Single(p => p.Id == "tun");
+            Check(radio.Kind == AdapterKind.Physical && radio.IncludedInPhysicalTotal && tunnel.Kind == AdapterKind.Virtual &&
+                !tunnel.IncludedInPhysicalTotal && tunnel.DownloadBytesPerSecond == 5620000 && tunnel.UploadBytesPerSecond == 500,
+                "Both interface measurements remain independently visible");
+            Check(radio.ReceivedPacketsPerSecond == 1100 && radio.SentPacketsPerSecond == 10 &&
+                radio.AverageReceivedPacketBytes == 60 && radio.AverageSentPacketBytes == 200 &&
+                tunnel.ReceivedPacketsPerSecond == 92000 && Math.Round(tunnel.AverageReceivedPacketBytes.GetValueOrDefault()) == 61,
+                "The virtual interface identifies high-rate small packets in the same sample window");
+            wifi.Set(67000, 2000, 5, 10); tun.Set(2, 4, 0, 0);
+            var virtualReset = Sample(widgets, 102, wifi, tun);
+            radio = virtualReset.SystemData.Interfaces.Single(p => p.Kind == AdapterKind.Physical);
+            Check(virtualReset.History.Count == 2 && !virtualReset.SystemData.NetworkRatesPartial && radio.DownloadBytesPerSecond == 1000 &&
+                !radio.ReceivedPacketsPerSecond.HasValue && !radio.AverageReceivedPacketBytes.HasValue &&
+                radio.SentPacketsPerSecond == 0 && !radio.AverageSentPacketBytes.HasValue, "Packet rollback or zero packets never fabricates a size");
+            tun.Count = null;
+            var badTunnel = Sample(widgets, 103, wifi, tun);
+            Check(!badTunnel.SystemData.NetworkRatesPartial && badTunnel.History.Count == 3 &&
+                badTunnel.SystemData.Interfaces.Single(p => p.Kind == AdapterKind.Virtual).ReceivedBytes == null,
+                "Failed virtual counters leave the physical series uninterrupted");
+            var removedTunnel = Sample(widgets, 104, wifi);
+            Check(!removedTunnel.SystemData.NetworkRatesPartial && removedTunnel.History.Count == 4 &&
+                removedTunnel.SystemData.DownloadBytesPerSecond == 0, "Removing an idle virtual driver keeps a real zero physical sample");
+            tun.Set(7000000, 20000); Sample(widgets, 105, tun);
+            tun.Set(8000000, 20100);
+            var vpnOnly = Sample(widgets, 106, tun);
+            Check(vpnOnly.Summary == "无活动物理网卡" && !vpnOnly.SystemData.DownloadBytesPerSecond.HasValue &&
+                vpnOnly.History.Count == 0 && vpnOnly.SystemData.Interfaces.Single().DownloadBytesPerSecond == 1000000,
+                "VPN-only details stay available without a zero or substituted aggregate");
+            unknown.Set(1, 1);
+            Check(Sample(widgets, 107, unknown, tun).Summary == "物理网卡未确认", "Unknown-only hardware status is explicit");
+            Check(Sample(widgets, 108).Summary == "未连接", "No active adapters");
 
-            var port = new NetworkPortReading();
-            NetworkDetails.Rate(2049, 6147, 1, 3, 2, true, port);
-            Check(port.DownloadBytesPerSecond == 1024 && port.UploadBytesPerSecond == 3072,
-                "Individual adapter rates are independent and directional");
-            port = new NetworkPortReading();
-            NetworkDetails.Rate(100, 100, -1, -1, 2, true, port);
-            Check(!port.DownloadBytesPerSecond.HasValue && !port.UploadBytesPerSecond.HasValue,
-                "Unsupported or invalid adapter byte counters cannot yield a fake rate");
+            wifi.Set(0, 0);
+            Check(Sample(widgets, 109, wifi).Summary == "采样中", "A reconnected physical adapter needs its own baseline");
+            var idle = Sample(widgets, 110, wifi);
+            Check(idle.History.Single() == 0 && idle.SystemData.DownloadBytesPerSecond == 0, "Measured physical idle is a real zero");
+            wifi.Set(1000, 25); lan.Set(900000, 400000);
+            var added = Sample(widgets, 111, wifi, lan);
+            Check(added.SystemData.NetworkRatesPartial && added.SystemData.DownloadBytesPerSecond == 1000 && added.History.Count == 0 &&
+                added.SystemData.Interfaces.Count(p => p.IncludedInPhysicalTotal) == 1, "New physical counters warm independently and break the full-total chart");
+            wifi.Set(1100, 30); lan.Set(902000, 400010);
+            var both = Sample(widgets, 112, wifi, lan);
+            Check(!both.SystemData.NetworkRatesPartial && both.SystemData.DownloadBytesPerSecond == 2100 && both.History.Count == 1 &&
+                both.SystemData.Interfaces.All(p => p.IncludedInPhysicalTotal), "Both comparable physical adapters contribute");
+            lan.Set(903000, 400030);
+            var removed = Sample(widgets, 113, lan);
+            Check(removed.SystemData.NetworkRatesPartial && removed.Detail.Contains("缺失") && removed.SystemData.DownloadBytesPerSecond == 1000 &&
+                removed.History.Count == 0, "Physical disappearance marks the still-observed subset partial");
+            lan.Count = null;
+            var failed = Sample(widgets, 114, lan);
+            Check(failed.Summary == "暂无物理速率" && !failed.SystemData.DownloadBytesPerSecond.HasValue &&
+                !failed.SystemData.Interfaces.Single().ReceivedBytes.HasValue, "Unreadable physical adapters remain listed");
+            lan.Set(904000, 450000);
+            Check(!Sample(widgets, 115, lan).SystemData.DownloadBytesPerSecond.HasValue, "Recovered physical counters cannot bridge a missing sample");
+            var uncertain = Sample(widgets, 116, lan, unknown);
+            Check(uncertain.SystemData.NetworkRatesPartial && uncertain.SystemData.DownloadBytesPerSecond == 0 &&
+                !uncertain.SystemData.Interfaces.Single(p => p.Kind == AdapterKind.Unknown).IncludedInPhysicalTotal, "Unconfirmed interfaces never enter known-physical rates");
+            Check(Sample(widgets, 117, lan).SystemData.NetworkRatesPartial && !Sample(widgets, 118, lan).SystemData.NetworkRatesPartial,
+                "Uncertainty clears after both interval endpoints have complete identification");
+            lan.Set(1, 2);
+            Check(!Sample(widgets, 119, lan).SystemData.DownloadBytesPerSecond.HasValue, "Physical counter rollback starts a new baseline");
+            lan.Set(900000, 800000);
+            Check(Sample(widgets, 181, lan).History.Count == 0 && !Sample(widgets, 181, lan).SystemData.UploadBytesPerSecond.HasValue,
+                "Sleep and zero elapsed time cannot yield a rate");
+
+            var sameId = new SamplePort("lan", AdapterKind.Virtual); sameId.Set(900100, 800010);
+            Sample(widgets, 182, sameId); lan.Set(900200, 800020);
+            Check(!Sample(widgets, 183, lan).SystemData.DownloadBytesPerSecond.HasValue, "A formerly virtual classification cannot seed physical traffic");
+            var ipv6 = SystemWidgets.ManagedNetCount(wifi);
+            Check(!wifi.Supports(NetworkInterfaceComponent.IPv4) && ipv6.HasValue && ipv6.Value.Received == 42000 && ipv6.Value.Sent == 240 &&
+                !ipv6.Value.ReceivedPackets.HasValue && ipv6.Value.SentPackets == 10, "IPv6-only byte counters survive unsupported receive packet counters");
+            lan.Count = new SystemWidgets.NetCount(910000, 810000, 4000, 500, true);
+            var switched = Sample(widgets, 184, lan);
+            Check(!switched.SystemData.DownloadBytesPerSecond.HasValue && switched.History.Count == 0 &&
+                !switched.SystemData.Interfaces.Single().SentPacketsPerSecond.HasValue, "Changing to managed counters does not splice byte or packet totals");
+            lan.Count = new SystemWidgets.NetCount(911000, 810050, 4020, 501, true);
+            var managed = Sample(widgets, 185, lan);
+            Check(managed.SystemData.DownloadBytesPerSecond == 1000 && managed.SystemData.Interfaces.Single().AverageReceivedPacketBytes == 50,
+                "A second managed snapshot reports its own rates");
+            lan.Set(912000, 810100, 4040, 502);
+            var againNative = Sample(widgets, 186, lan);
+            Check(!againNative.SystemData.UploadBytesPerSecond.HasValue && againNative.History.Count == 0 &&
+                !againNative.SystemData.Interfaces.Single().AverageReceivedPacketBytes.HasValue, "Switching back to native starts another independent baseline");
+            lan.Set(913000, 810150, 4040, 503);
+            var incompletePackets = Sample(widgets, 187, lan).SystemData.Interfaces.Single();
+            Check(incompletePackets.DownloadBytesPerSecond == 1000 && !incompletePackets.ReceivedPacketsPerSecond.HasValue &&
+                !incompletePackets.AverageReceivedPacketBytes.HasValue && incompletePackets.AverageSentPacketBytes == 50,
+                "Increasing bytes without reported packets cannot imply zero packets or a payload size");
         }
 
         private static void DiskBatteryAndTime()
@@ -167,11 +259,21 @@ namespace QuotaDesk
                 Check(memData.CommitLimitBytes > 0 && memData.CommitBytes.HasValue, "Native system commit is a byte pair");
             var networkData = nextParts["network"].SystemData;
             if (networkData != null)
+            {
                 foreach (var port in networkData.Interfaces)
                     Check(!string.IsNullOrEmpty(port.Id) && !string.IsNullOrEmpty(port.Name) &&
-                        port.ReceivedBytes >= 0 && port.SentBytes >= 0 &&
+                        (!port.ReceivedBytes.HasValue || port.ReceivedBytes >= 0) && (!port.SentBytes.HasValue || port.SentBytes >= 0) &&
                         (!port.DownloadBytesPerSecond.HasValue || (port.DownloadBytesPerSecond >= 0 && port.UploadBytesPerSecond >= 0)),
-                        "Live interface has cumulative counters and optional measured rates");
+                        "Available live interface counters and rates are nonnegative");
+                var included = networkData.Interfaces.Where(port => port.IncludedInPhysicalTotal).ToList();
+                Check(networkData.PhysicalNetworkOnly && included.All(port => port.Kind == AdapterKind.Physical) &&
+                    networkData.DownloadBytesPerSecond.HasValue == (included.Count > 0), "Windows only sums measured physical interfaces");
+                if (included.Count > 0)
+                {
+                    Near(networkData.DownloadBytesPerSecond.Value, included.Sum(p => p.DownloadBytesPerSecond.Value), "Live physical download matches included rows");
+                    Near(networkData.UploadBytesPerSecond.Value, included.Sum(p => p.UploadBytesPerSecond.Value), "Live physical upload matches included rows");
+                }
+            }
             Check(next["system"].Parts.Select(r => r.Id).SequenceEqual(new[] { "cpu", "memory", "network", "disk" }) &&
                 firstParts["cpu"].History.Count == 0 && nextParts["cpu"].History.Count == 1 &&
                 nextParts["memory"].History.Count == 2, "Four independent live Windows readings in the grouped card");

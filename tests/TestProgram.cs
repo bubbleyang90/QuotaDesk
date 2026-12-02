@@ -25,6 +25,7 @@ namespace QuotaDesk
                 AdapterTests.Run();
                 QuotaDetailModelTests.Run();
                 SystemWidgetTests.Run();
+                NetworkAdapterClassifierTests.Run();
                 FeedWidgetTests.Run();
                 ArticlePageTests.Run();
                 FeedCollectionTests.Run(Path.Combine(dir, "subscriptions"));

@@ -26,8 +26,8 @@ namespace QuotaDesk
         private bool cpuReady;
         private ulong priorIdle, priorKernel, priorUser;
         private double cpuStamp, netStamp;
-        private Dictionary<string, NetCount> priorNetwork;
-        private int priorUnreadable;
+        private HashSet<string> priorPhysical;
+        private bool priorUnknown;
 
         public Dictionary<string, WidgetReading> Sample(IEnumerable<string> enabled)
         {
@@ -63,6 +63,7 @@ namespace QuotaDesk
                       ex is SecurityException || ex is NotSupportedException || ex is InvalidDataException)) throw;
                 Reset(id);
                 var unavailable = Reading(id, "暂不可用", "读取受限", "Windows 暂未提供此项读数。");
+                if (id == "network") unavailable.SystemData = new SystemDetailData { PhysicalNetworkOnly = true };
                 unavailable.Failed = true;
                 return unavailable;
             }
@@ -80,7 +81,7 @@ namespace QuotaDesk
         {
             history.Remove(id);
             if (id == "cpu") cpuReady = false;
-            if (id == "network") { priorNetwork = null; priorUnreadable = 0; networkDetails.Reset(); }
+            if (id == "network") { priorPhysical = null; priorUnknown = false; networkDetails.Reset(); }
         }
 
         private static WidgetReading Reading(string id, string summary, string status, string detail)
@@ -228,89 +229,123 @@ namespace QuotaDesk
         internal struct NetCount
         {
             public readonly long Received, Sent;
-            public NetCount(long received, long sent) { Received = received; Sent = sent; }
+            public readonly long? ReceivedPackets, SentPackets;
+            public readonly bool Managed;
+            public NetCount(long received, long sent, long? receivedPackets = null, long? sentPackets = null, bool managed = false)
+            {
+                Received = received; Sent = sent; ReceivedPackets = receivedPackets; SentPackets = sentPackets; Managed = managed;
+            }
+        }
+
+        private static bool CounterError(Exception ex)
+        {
+            return ex is NetworkInformationException || ex is NotSupportedException || ex is UnauthorizedAccessException || ex is SecurityException;
+        }
+
+        private static long? ManagedPackets(Func<long> unicast, Func<long> nonUnicast)
+        {
+            try
+            {
+                long a = unicast(), b = nonUnicast();
+                if (a < 0 || b < 0 || a > long.MaxValue - b) return null;
+                return a + b;
+            }
+            catch (Exception ex) { if (!CounterError(ex)) throw; return null; }
+        }
+
+        internal static NetCount? ManagedNetCount(NetworkInterface nic)
+        {
+            try
+            {
+                var stats = nic.GetIPStatistics();
+                long received = stats.BytesReceived, sent = stats.BytesSent;
+                long? inPackets = ManagedPackets(() => stats.UnicastPacketsReceived, () => stats.NonUnicastPacketsReceived);
+                long? outPackets = ManagedPackets(() => stats.UnicastPacketsSent, () => stats.NonUnicastPacketsSent);
+                return new NetCount(received, sent, inPackets, outPackets, true);
+            }
+            catch (Exception ex) { if (!CounterError(ex)) throw; return null; }
         }
 
         private WidgetReading ReadNetwork()
         {
-            var counts = new Dictionary<string, NetCount>(StringComparer.Ordinal);
-            int failed = 0;
             var interfaces = NetworkInterface.GetAllNetworkInterfaces();
+            var classifier = NetworkAdapterClassifier.Read();
+            var counts = new Dictionary<string, NetCount>(StringComparer.Ordinal);
+            var active = new Dictionary<string, AdapterKind>(StringComparer.Ordinal);
+            bool unverifiedActivity = false;
             foreach (var nic in interfaces)
             {
+                var kind = classifier.Classify(nic);
                 try
                 {
-                    if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-                    var stats = nic.GetIPStatistics();
-                    counts[nic.Id] = new NetCount(stats.BytesReceived, stats.BytesSent);
+                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback || nic.OperationalStatus != OperationalStatus.Up) continue;
                 }
-                catch (NetworkInformationException) { failed++; }
-                catch (NotSupportedException) { failed++; }
-                catch (UnauthorizedAccessException) { failed++; }
-                catch (SecurityException) { failed++; }
+                catch (Exception ex)
+                {
+                    if (!CounterError(ex)) throw;
+                    if (kind != AdapterKind.Virtual) unverifiedActivity = true;
+                    continue;
+                }
+                active[nic.Id] = kind;
+                NetCount native;
+                if (classifier.TryGetCounters(nic, out native)) { counts[nic.Id] = native; continue; }
+                var fallback = ManagedNetCount(nic);
+                if (fallback.HasValue) counts[nic.Id] = fallback.Value;
             }
-            if (counts.Count == 0 && failed > 0) throw new InvalidDataException("网络接口计数器暂不可用。");
-            double stamp = Seconds();
-            var reading = ObserveNetwork(counts, stamp, failed);
-            reading.Detail += networkDetails.Describe(interfaces, counts, stamp, reading.SystemData.Interfaces);
-            return reading;
+            return ObserveNetwork(interfaces, active, counts, Seconds(), unverifiedActivity);
         }
 
-        internal WidgetReading ObserveNetwork(Dictionary<string, NetCount> now, double stamp, int unreadable = 0)
+        internal WidgetReading ObserveNetwork(NetworkInterface[] interfaces, IDictionary<string, AdapterKind> active,
+            IDictionary<string, NetCount> counts, double stamp, bool unverifiedActivity = false)
         {
-            var previous = priorNetwork;
-            int previouslyUnreadable = priorUnreadable;
+            var data = new SystemDetailData { PhysicalNetworkOnly = true };
+            string profiles = networkDetails.Describe(interfaces, counts, stamp, data.Interfaces, active);
+            var physical = data.Interfaces.Where(port => port.Kind == AdapterKind.Physical).ToList();
+            var physicalIds = new HashSet<string>(physical.Select(port => port.Id), StringComparer.Ordinal);
+            bool unknown = unverifiedActivity || data.Interfaces.Any(port => port.Kind == AdapterKind.Unknown);
+            var previous = priorPhysical;
+            bool previouslyUnknown = priorUnknown;
             double elapsed = stamp - netStamp;
-            priorNetwork = new Dictionary<string, NetCount>(now, StringComparer.Ordinal);
-            priorUnreadable = unreadable; netStamp = stamp;
-            var data = new SystemDetailData();
-            if (now.Count == 0)
+            priorPhysical = physicalIds; priorUnknown = unknown; netStamp = stamp;
+            WidgetReading reading;
+            if (physical.Count == 0)
             {
-                history.Remove("network");
-                var offline = Reading("network", "未连接", "无活动接口", "未检测到处于连接状态的非回环网络接口。");
-                offline.SystemData = data;
-                return offline;
+                if (unknown) reading = Reading("network", "物理网卡未确认", "接口类型待确认", "无法确认活动物理接口，物理汇总暂不可用。");
+                else if (data.Interfaces.Count > 0) reading = Reading("network", "无活动物理网卡", "仅虚拟接口已连接", "当前只有虚拟接口处于活动状态。");
+                else reading = Reading("network", "未连接", "无活动接口", "未检测到已连接的非回环网络接口。");
             }
-            double down = 0, up = 0;
-            int stable = 0;
-            if (previous != null)
+            else
             {
-                foreach (var pair in now)
+                var included = physical.Where(port => previous != null && previous.Contains(port.Id) &&
+                    port.DownloadBytesPerSecond.HasValue && port.UploadBytesPerSecond.HasValue).ToList();
+                foreach (var port in included) port.IncludedInPhysicalTotal = true;
+                if (included.Count == 0)
                 {
-                    NetCount old;
-                    double received, sent;
-                    if (!previous.TryGetValue(pair.Key, out old) ||
-                        !NetworkDetails.TryRates(pair.Value, old, elapsed, out received, out sent)) continue;
-                    down += received;
-                    up += sent;
-                    stable++;
+                    bool readable = physical.Any(port => port.ReceivedBytes.HasValue && port.SentBytes.HasValue);
+                    reading = readable ? Reading("network", "采样中", "等待物理网卡差分", "需要同一物理网卡的两次可比计数。") :
+                        Reading("network", "暂无物理速率", "网卡计数不可读", "活动物理接口的字节计数暂不可读。");
+                }
+                else
+                {
+                    int missing = previous.Count(id => !physicalIds.Contains(id));
+                    data.NetworkRatesPartial = included.Count < physical.Count || missing > 0 || unknown || previouslyUnknown;
+                    double down = included.Sum(port => port.DownloadBytesPerSecond.Value);
+                    double up = included.Sum(port => port.UploadBytesPerSecond.Value);
+                    data.DownloadBytesPerSecond = down; data.UploadBytesPerSecond = up; data.IntervalSeconds = elapsed;
+                    string detail = "下行  " + Bytes(down) + "/s\n上行  " + Bytes(up) + "/s\n采样间隔  " + Num(elapsed) +
+                        " 秒\n已计入  " + included.Count + " 个活动物理接口";
+                    if (included.Count < physical.Count) detail += "\n正在预热或计数不可读的物理网卡  " + (physical.Count - included.Count);
+                    if (missing > 0) detail += "\n上次采样后缺失的物理网卡  " + missing;
+                    if (unknown || previouslyUnknown) detail += "\n采样区间内有接口未能确认其物理身份或活动状态。";
+                    reading = Reading("network", "↓ " + Bytes(down) + "/s  ↑ " + Bytes(up) + "/s" + (data.NetworkRatesPartial ? "（部分）" : ""),
+                        data.NetworkRatesPartial ? "部分物理接口速率" : "物理网卡速率", detail);
                 }
             }
-            if (stable == 0)
-            {
-                history.Remove("network");
-                var warm = Reading("network", "采样中", "等待差分", "已发现 " + now.Count + " 个活动接口，正在等待下一次计数。");
-                if (unreadable > 0) warm.Detail += "\n暂不可读的接口  " + unreadable;
-                warm.SystemData = data;
-                return warm;
-            }
-            string downRate = Bytes(down) + "/s", upRate = Bytes(up) + "/s";
-            string detail = "下行  " + downRate + "\n上行  " + upRate + "\n采样间隔  " + Num(elapsed) +
-                " 秒\n汇总  " + stable + " 个活动非回环接口（含虚拟接口）";
-            int missing = previous.Keys.Count(id => !now.ContainsKey(id));
-            if (now.Count > stable) detail += "\n正在预热的接口  " + (now.Count - stable);
-            if (missing > 0) detail += "\n上次采样后缺失的接口  " + missing;
-            if (unreadable > 0) detail += "\n暂不可读的接口  " + unreadable;
-            else if (previouslyUnreadable > 0) detail += "\n上次采样中暂不可读的接口  " + previouslyUnreadable;
-            detail += "\n趋势  上下行总速率（KiB/s）";
-            data.NetworkRatesPartial = now.Count > stable || missing > 0 || unreadable > 0 || previouslyUnreadable > 0;
-            var reading = Reading("network", "↓ " + downRate + "  ↑ " + upRate + (data.NetworkRatesPartial ? "（部分）" : ""),
-                data.NetworkRatesPartial ? "部分接口速率" : "网络速率", detail);
-            data.DownloadBytesPerSecond = down;
-            data.UploadBytesPerSecond = up;
-            data.IntervalSeconds = elapsed;
-            reading.SystemData = data;
-            return WithHistory(reading, (down + up) / 1024);
+            reading.SystemData = data; reading.Detail += profiles;
+            if (data.DownloadBytesPerSecond.HasValue && !data.NetworkRatesPartial)
+                return WithHistory(reading, (data.DownloadBytesPerSecond.Value + data.UploadBytesPerSecond.Value) / 1024);
+            history.Remove("network");
+            return reading;
         }
 
         internal struct Volume

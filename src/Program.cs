@@ -9,7 +9,7 @@ using System.Windows;
 [assembly: AssemblyTitle("额度台 · Quota Desk")]
 [assembly: AssemblyProduct("Quota Desk")]
 [assembly: AssemblyDescription("Windows 桌面组件、订阅阅读与 AI 额度看板")]
-[assembly: AssemblyVersion("1.11.0.0")]
+[assembly: AssemblyVersion("1.12.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace QuotaDesk

@@ -155,7 +155,9 @@ namespace QuotaDesk
                 string summary = value == null || string.IsNullOrWhiteSpace(value.Summary) ? "等待读取" : value.Summary;
                 string main = summary, caption = "";
                 bool partialNetwork = Id == "network" && data != null && data.NetworkRatesPartial;
-                if (Id == "network") heading.Text = partialNetwork ? "网络 · 部分接口" : label;
+                bool physical = Id == "network" && value != null && value.SystemData != null && value.SystemData.PhysicalNetworkOnly;
+                bool hasSpeed = Id == "network" && data != null && (data.DownloadBytesPerSecond.HasValue || data.UploadBytesPerSecond.HasValue);
+                if (Id == "network") heading.Text = physical ? (partialNetwork ? "物理网卡 · 部分" : "物理网卡") : partialNetwork ? "网络 · 部分接口" : label;
                 if (value != null && !value.Failed)
                 {
                     if (Id == "cpu" && data != null && data.LogicalProcessors.HasValue)
@@ -167,10 +169,10 @@ namespace QuotaDesk
                         main = value.Fraction.Value.ToString("0.#%", CultureInfo.InvariantCulture);
                         caption = summary;
                     }
-                    else if (Id == "network" && data != null && data.DownloadBytesPerSecond.HasValue && data.UploadBytesPerSecond.HasValue)
+                    else if (hasSpeed)
                     {
-                        main = "↓ " + SystemWidgets.Bytes(data.DownloadBytesPerSecond.Value) + "/s";
-                        caption = "↑ " + SystemWidgets.Bytes(data.UploadBytesPerSecond.Value) + "/s";
+                        main = "↓ " + Rate(data.DownloadBytesPerSecond);
+                        caption = "↑ " + Rate(data.UploadBytesPerSecond);
                     }
                 }
                 amount.Text = main;
@@ -193,13 +195,19 @@ namespace QuotaDesk
                 if (chart != null)
                 {
                     chart.Update(value != null && !value.Failed ? value : null);
-                    chart.Visibility = chart.HasData && !partialNetwork ? Visibility.Visible : Visibility.Collapsed;
+                    chart.Visibility = chart.HasData && !partialNetwork && (!physical || hasSpeed) ? Visibility.Visible : Visibility.Collapsed;
                 }
-                string help = label + " · " + summary;
+                string help = (physical ? "物理网卡速率" : label) + " · " + summary;
+                if (physical) help += " · 展开查看各接口及计入情况";
                 if (caption.Length > 0 && caption != summary && Id != "network") help += " · " + caption;
                 if (Id == "disk" && caption.Length != 0) help += " · 已用 " + main;
                 Tile.ToolTip = help + "\n点击查看详情 · 拖动调整顺序";
                 AutomationProperties.SetHelpText(Tile, help);
+            }
+
+            private static string Rate(double? bytes)
+            {
+                return bytes.HasValue ? SystemWidgets.Bytes(bytes.Value) + "/s" : "暂无读数";
             }
 
             internal void SetNetworkOpen(bool open)
