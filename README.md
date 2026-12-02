@@ -1,12 +1,16 @@
 # 额度台 · Quota Desk
 
-Windows 托盘小看板。可以读 RSS 新闻与博客，查看系统状态，也可以检查 DeepSeek、MiniMax Global、OpenCode、OpenRouter 和 ChatGPT 的套餐余量与 API 额度。
+额度台是一个 Windows 托盘看板，可以并排查看 AI 套餐余量、API 余额和系统状态，也能阅读 RSS 新闻与博客。
+
+![额度台桌面看板，左侧是各 AI 账户的套餐余量和 API 余额，右侧是 CPU、内存、网络和磁盘状态](./preview-quota-detail.png)
+
+*图中账户和读数均为模拟数据。*
 
 ## 下载 Windows 便携版
 
 1. 下载 [Quota Desk v1.11.0 便携包](https://github.com/bubbleyang90/QuotaDesk/releases/download/v1.11.0/QuotaDesk-1.11.0-windows-portable.zip)。
-2. 将整个 ZIP 解压到一个文件夹。双击 `QuotaDesk.exe` 打开桌面看板；同目录的 `RssReader.exe` 既可从看板启动，也可独立运行。
-3. 要显示自己的额度，在「账户面板 → 添加账户」中选择厂商，按提示连接账户或录入余额。README 的界面截图使用模拟账户和读数。
+2. 将整个 ZIP 解压到一个文件夹。双击 `QuotaDesk.exe` 打开桌面看板。同目录的 `RssReader.exe` 既可从看板启动，也可独立运行。
+3. 要显示自己的额度，在「账户面板 → 添加账户」中选择厂商，按提示连接账户或录入余额。
 
 运行环境为 Windows 和 .NET Framework 4.8 或更高版本。已有版本可先从托盘菜单选择「退出额度台」，关闭独立阅读器，再将新版解压到原程序文件夹。
 
@@ -49,7 +53,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 ### 查看 AI 额度
 
-打开桌面看板即可在「AI 额度」中读到各账户明细。每个套餐时间窗口用一个小环显示额度，旁边是窗口名称和重置时间。多个账户随可用宽度并排，窗口较多的账户分到更多空间，缩窄后自动换行。同组账户若在同一分钟更新，时间只在组标题显示一次。[查看与系统状态并排的示例](preview-quota-detail.png)
+打开桌面看板即可在「AI 额度」中读到各账户明细。每个套餐时间窗口用一个小环显示额度，旁边是窗口名称和重置时间。多个账户随可用宽度并排，窗口较多的账户分到更多空间，缩窄后自动换行。同组账户若在同一分钟更新，时间只在组标题显示一次。
 
 API 余额保留原币种和金额，有明确上限的额度可对照环形比例。一个账户超过四项指标时，可点「展开其余」查看全部。
 
