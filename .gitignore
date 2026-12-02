@@ -1,0 +1,19 @@
+# Local build outputs
+*.exe
+*.pdb
+/release/
+/bin/
+/obj/
+/.vs/
+
+# Local account settings and credentials
+.env
+.env.*
+settings.json
+reader.bin
+
+# Older previews kept in the local working directory
+/preview.png
+/preview-nord.png
+/preview-quota.png
+/preview-inline.png
